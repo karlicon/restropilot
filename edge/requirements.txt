@@ -1,0 +1,2 @@
+opencv-python-headless>=4.11,<5
+httpx>=0.28,<0.29
