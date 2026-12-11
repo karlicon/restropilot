@@ -40,7 +40,7 @@ class PersonDetector:
         resized = cv2.resize(frame, (int(width * ratio), int(height * ratio)))
         canvas = np.full((self.size, self.size, 3), 114, dtype=np.uint8)
         canvas[: resized.shape[0], : resized.shape[1]] = resized
-        self.network.setInput(cv2.dnn.blobFromImage(canvas))
+        self.network.setInput(cv2.dnn.blobFromImage(canvas, swapRB=True))
         output = self.network.forward().reshape(-1, 85)
         grids, strides = [], []
         for stride in (8, 16, 32):

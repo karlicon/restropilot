@@ -12,11 +12,12 @@ os.environ["DATABASE_URL"] = "sqlite:///" + directory.name + "/tests.db"
 os.environ["DEV_RESET_TOKENS"] = "1"
 
 from app.db import Base, engine
-from app.main import app
+from app.main import RATE, app
 
 
 @pytest.fixture(autouse=True)
 def database():
+    RATE.clear()
     Base.metadata.create_all(engine)
     yield
     Base.metadata.drop_all(engine)

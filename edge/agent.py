@@ -18,7 +18,12 @@ def run():
     detector = PersonDetector(
         os.getenv("DINEPILOT_ONNX_MODEL"), int(os.getenv("DINEPILOT_MODEL_SIZE", "640"))
     )
-    cv2.setLogLevel(0)
+    # OpenCV 4.14 moved the logging bindings into utils.logging. Suppress
+    # video backend diagnostics that could include the RTSP connection URL.
+    if hasattr(cv2, "setLogLevel"):
+        cv2.setLogLevel(0)
+    else:
+        cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
     with httpx.Client(
         headers={"Authorization": f"Bearer {secret}"}, timeout=10
     ) as client:

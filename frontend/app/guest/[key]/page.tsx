@@ -12,6 +12,8 @@ type Guest = {
   branch: string;
   demo: boolean;
   phone_enabled: boolean;
+  channels: string[];
+  delivery_mode: string;
 };
 type Ticket = {
   position: number | null;
@@ -144,6 +146,7 @@ export default function GuestPage() {
                     party: Number(data.get("party")),
                     phone: data.get("phone") || null,
                     consent: data.has("consent"),
+                    notification_channel: data.get("channel") || null,
                   });
                   localStorage.setItem(
                     "dinepilot-ticket-" + key,
@@ -185,9 +188,10 @@ export default function GuestPage() {
                       maxLength={32}
                     />
                   </Field>
+                  <Field label="Table-ready notification (optional)"><select name="channel" defaultValue=""><option value="">No messages</option>{guest.channels.map(c=><option value={c} key={c}>{c==="sms"?"SMS":"WhatsApp"}{guest.delivery_mode==="preview"?" (preview)":""}</option>)}</select></Field>
                   <label className="check">
                     <input type="checkbox" name="consent" />I consent to the
-                    restaurant storing my number with this ticket.
+                    restaurant storing my number with this ticket and sending the table-ready notification I select.
                   </label>
                 </>
               )}

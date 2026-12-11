@@ -16,7 +16,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Visit `http://localhost:3000`. Compose starts PostgreSQL, applies Alembic migrations, and then launches the API, scheduled worker and frontend. The API and database stay on the Compose network. Only the web port is published. On corporate networks, BuildKit can mount a trusted registry CA as the optional `registry_ca` build secret for both image builds.
+Visit `http://localhost:3000`. Compose starts PostgreSQL, applies Alembic migrations at API startup, and serves the frontend when the API is healthy. The API runs the scheduler in this single-instance deployment. The API and database stay on the Compose network. Only the web port is published. On corporate networks, BuildKit can mount a trusted registry CA as the optional `registry_ca` build secret for both image builds.
 
 ## Run without Docker
 
@@ -71,7 +71,7 @@ Observation gaps reset hysteresis. Positive evidence from one active camera can 
 ## Validation
 
 ```sh
-.venv/bin/pytest -q tests/test_operations.py
+.venv/bin/pytest -q tests
 (cd frontend && npm run typecheck && npm run build)
 # Install Chromium via Playwright if your system does not provide it.
 .venv/bin/python tests/browser_smoke.py
@@ -79,12 +79,53 @@ Observation gaps reset hysteresis. Positive evidence from one active camera can 
 
 The browser checks use separate desktop, mobile, guest and real onboarding contexts. They create records, so point them at a development instance. Set `DINEPILOT_TEST_URL` to change the origin.
 
-## Delivery scope
+## Subscription checkout
 
-- Implemented workflows include sign-up, password reset with configured mail, branch permissions, floor editing, manual table events, demo simulation, QR waitlists, recommendations, staff tasks, real-time alerts, agent integration, uploaded clip evaluation, branch analytics and CSV export, reports, availability estimates and the restaurant assistant.
-- Payments, delivery and POS are integration work. Plan preferences are saved locally; checkout, payment webhooks, automatic receipts, SMS/WhatsApp sending, scheduled report delivery and POS sync need provider credentials and further integration. A demo request is stored for follow-up; it does not book a calendar appointment.
-- Test real cameras and representative clips during rollout. Presence-based detection cannot identify guests or distinguish all staff activity, occlusions and seating angles. Single-process local rate limits are suitable for development. Alert views are branch-specific and reports can compare authorized branches.
+Open **Settings → Subscription checkout** as a restaurant owner. The demo includes a local checkout simulator. For a separate development restaurant, set `BILLING_SIMULATOR=1`. Confirm or cancel the test subscription to exercise the full state transition.
+
+For a hosted sandbox checkout, configure the appropriate provider in `.env`. Provider plan IDs must match the displayed INR amount and monthly interval. Enterprise uses custom pricing.
+
+| Provider | Credentials | Subscription configuration | Signed webhook endpoint |
+| --- | --- | --- | --- |
+| Stripe | Test secret key and endpoint signing secret | A recurring test price ID per paid plan | `/api/billing/webhooks/stripe` |
+| Razorpay | Test key ID, secret and webhook secret | A monthly test plan ID per paid plan | `/api/billing/webhooks/razorpay` |
+
+Register the endpoint at your public HTTPS origin. Subscribe Stripe to `customer.subscription.*`, `checkout.session.completed` and `checkout.session.expired`. Subscribe Razorpay to subscription lifecycle events. DinePilot verifies provider signatures, reconciles the referenced subscription using authenticated provider data, and records processed events. An ambiguous checkout creation is held for provider reconciliation. Use the checkout reference in subscription metadata or notes when reviewing the provider dashboard. Real-money checkout is outside this release.
+
+## Notifications and reports
+
+`DELIVERY_MODE=preview` records delivery decisions locally. Branch owners can opt into daily or weekly email or WhatsApp reports under **Settings → Management report delivery**. Guest QR signup offers optional table-ready SMS and WhatsApp notifications when encrypted phone collection is configured. Existing tickets require an explicit channel selection to receive messages. The outbox stores record references. The worker rechecks the ticket or report preferences before dispatch.
+
+To enable external delivery, set `DELIVERY_MODE=live` and configure each desired channel.
+
+- **Email** uses SMTP with STARTTLS and the registered account email. Password reset also uses the SMTP settings.
+- **SMS** uses the official Twilio Messages API. Configure the account SID, auth token and approved sender.
+- **WhatsApp** uses the official Meta Cloud API. Configure the API version, phone number ID, access token, language and approved templates. The ready template has one body variable for the branch name. The report template has three body variables for branch name, period and report text.
+- **Phone encryption** uses a Fernet key in `PII_ENCRYPTION_KEY`. Generate one using `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` in a private terminal and provision it to the API and worker.
+- **Delivery history** distinguishes preview, cancelled, accepted, configuration error, failed and uncertain outcomes. Accepted means the provider accepted the request. Ambiguous sends are held for review to avoid duplicate messages. Provider rejection and connection failures are covered by tests. Use a private development deployment for integration testing.
+
+## Camera evaluation
+
+Install the checksum-verified OpenCV Zoo YOLOX model with `python -m edge.fetch_model`, then set `DINEPILOT_ONNX_MODEL` to its absolute path on the agent. Mount the same weights read-only into the API container and set the path there for uploaded-clip evaluation. The installer pins the model SHA-256. The model is distributed under Apache 2.0. [OpenCV Zoo model and license](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox)
+
+To score occupancy estimates, prepare a video, a JSON array of table regions and a CSV with `frame,region_id,occupied`. Frame numbers start at zero. Label each selected table-region observation as 1 or 0 from manual review. Run:
+
+```sh
+python -m edge.evaluate path/to/clip.mp4 path/to/regions.json path/to/labels.csv --confidence 0.55
+```
+
+The evaluator reports confusion counts, coverage, precision, recall and accuracy on observed samples. Example annotations are in `tests/fixtures/vision` for the OpenCV pedestrian sample `samples/data/vtest.avi` with SHA-256 `45cddc9490be69345cbdab64ca583be65987e864ca408038e648db99e10516cf`. Across eight manually labelled region observations from four frames, the verified YOLOX model matched eight and HOG matched six at 0.55. This outdoor fixture exercises the pipeline. Accuracy for seated diners, occlusions and each restaurant’s camera angle requires labelled footage from that location.
+
+## Administration and operating scope
+
+Platform administrator access can be granted from a trusted deployment shell using `python -m app.admin EMAIL`. The platform console at `/admin` lists recent restaurants, subscriptions and demo requests. Use the demo role picker to exercise branch-level permissions. Owners and managers may record an already-paid bill against an open table session. POS-specific synchronization requires a separate integration.
+
+For a public rollout, configure credentials at the deployment, verify webhook reachability, validate camera placement and review backup, retention and ingress configuration. The public waitlist QR supports one branch or a restaurant-wide branch picker. The development Cloud preview requires access to the associated workspace.
 
 See the [architecture and phased development plan](docs/architecture.md).
 
-Use the demo role picker to exercise the same branch access controls as restaurant staff. Platform administrator privileges can be granted from a trusted deployment shell with `python -m app.admin EMAIL`. Owners and managers can record an already-paid bill against an open table session. This records a total in analytics and does not charge a customer. Provider contracts for Stripe, Razorpay, WhatsApp, SMS and report delivery are in [integrations.py](backend/app/integrations.py).
+The optional RTSP smoke test starts a loopback MediaMTX server and publishes a short FFmpeg sequence containing both pedestrians and an empty test pattern. It creates a test restaurant and checks the running app from camera registration through staff-confirmed table readiness.
+
+```sh
+.venv/bin/python tests/rtsp_smoke.py --video path/to/vtest.avi --model models/yolox.onnx --mediamtx path/to/mediamtx
+```

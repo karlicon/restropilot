@@ -1,46 +1,86 @@
-"""Contracts for billing and delivery adapters.
+"""Delivery transports. Secrets and recipient addresses stay in the worker process."""
 
-Callers are responsible for verified provider webhooks, consent, and persisted
-idempotency. The operations service does not initiate checkout or delivery.
-"""
+import os
+import smtplib
+from email.message import EmailMessage
 
-from dataclasses import dataclass
-from typing import Literal, Protocol
-
-
-@dataclass(frozen=True)
-class CheckoutRequest:
-    restaurant_id: int
-    provider_price_id: str
-    idempotency_key: str
-    success_url: str
-    cancel_url: str
-    mode: Literal["sandbox"] = "sandbox"
+import httpx
 
 
-@dataclass(frozen=True)
-class CheckoutSession:
-    provider: Literal["stripe", "razorpay"]
-    external_id: str
-    url: str
+def delivery_mode():
+    return "live" if os.getenv("DELIVERY_MODE") == "live" else "preview"
 
 
-class BillingProvider(Protocol):
-    def create_checkout(self, request: CheckoutRequest) -> CheckoutSession:
-        """Create a sandbox checkout session for a configured price."""
-        ...
+def available(channel, kind):
+    if delivery_mode() == "preview":
+        return True
+    if channel == "email":
+        return bool(os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM"))
+    if channel == "sms":
+        return all(
+            os.getenv(name)
+            for name in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM")
+        )
+    return all(
+        os.getenv(name)
+        for name in (
+            "META_ACCESS_TOKEN",
+            "META_PHONE_NUMBER_ID",
+            "META_API_VERSION",
+            "WHATSAPP_" + kind.upper() + "_TEMPLATE",
+        )
+    )
 
 
-@dataclass(frozen=True)
-class DeliveryRequest:
-    channel: Literal["email", "sms", "whatsapp"]
-    recipient: str
-    template_id: str
-    parameters: dict[str, str]
-    idempotency_key: str
-
-
-class NotificationProvider(Protocol):
-    def send(self, request: DeliveryRequest) -> str:
-        """Send an approved template and return its provider message ID."""
-        ...
+def send(channel, recipient, title, body, kind, variables):
+    if channel == "email":
+        message = EmailMessage()
+        message["To"], message["From"], message["Subject"] = (
+            recipient,
+            os.environ["SMTP_FROM"],
+            title,
+        )
+        message.set_content(body)
+        with smtplib.SMTP(
+            os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "587")), timeout=12
+        ) as mail:
+            mail.starttls()
+            if os.getenv("SMTP_USER"):
+                mail.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
+            mail.send_message(message)
+        return None
+    if channel == "sms":
+        sid = os.environ["TWILIO_ACCOUNT_SID"]
+        response = httpx.post(
+            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+            auth=(sid, os.environ["TWILIO_AUTH_TOKEN"]),
+            data={"To": recipient, "From": os.environ["TWILIO_FROM"], "Body": body},
+            timeout=12,
+        )
+        return response.raise_for_status().json()["sid"]
+    template = {
+        "name": os.environ["WHATSAPP_" + kind.upper() + "_TEMPLATE"],
+        "language": {"code": os.getenv("WHATSAPP_LANGUAGE", "en_US")},
+        "components": [
+            {
+                "type": "body",
+                "parameters": [{"type": "text", "text": str(v)} for v in variables],
+            }
+        ],
+    }
+    response = httpx.post(
+        "https://graph.facebook.com/"
+        + os.environ["META_API_VERSION"]
+        + "/"
+        + os.environ["META_PHONE_NUMBER_ID"]
+        + "/messages",
+        headers={"Authorization": "Bearer " + os.environ["META_ACCESS_TOKEN"]},
+        json={
+            "messaging_product": "whatsapp",
+            "to": recipient.lstrip("+"),
+            "type": "template",
+            "template": template,
+        },
+        timeout=12,
+    )
+    return response.raise_for_status().json()["messages"][0]["id"]

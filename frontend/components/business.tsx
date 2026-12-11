@@ -15,12 +15,7 @@ import { Metric, VolumeChart } from "./dashboard";
 import { Button } from "./ui/button";
 import { dataFrom, type Mutate } from "./workflows";
 
-type Plan = {
-  id: string;
-  name: string;
-  price: number | null;
-  description: string;
-};
+import { BillingPanel, DeliveryPanel } from "./integrations";
 
 export function AnalyticsView({ base }: { base: string }) {
   const [period, setPeriod] = useState("week"),
@@ -325,25 +320,6 @@ export function SettingsView({
   open: (kind: string) => void;
 }) {
   const owner = ["owner", "platform_admin"].includes(s.role);
-  const [plans, setPlans] = useState<Plan[]>([]),
-    [subscription, setSubscription] = useState<{
-      plan: string;
-      status: string;
-    } | null>(null),
-    [error, setError] = useState("");
-  useEffect(() => {
-    if (owner) {
-      Promise.all([
-        api<Plan[]>("/plans"),
-        api<{ plan: string; status: string }>(base + "/subscription"),
-      ])
-        .then(([p, sub]) => {
-          setPlans(p);
-          setSubscription(sub);
-        })
-        .catch((e) => setError(e.message));
-    }
-  }, [base, owner]);
   return (
     <div className="cards two-col">
       <section className="panel form-panel">
@@ -445,41 +421,17 @@ export function SettingsView({
         </form>
       </section>
       <section className="panel form-panel stack">
-        <h2>Privacy and subscription</h2>
+        <h2>Camera privacy</h2>
+        {s.role==="platform_admin"&&<Button asChild variant="outline"><a href="/admin">Platform administration</a></Button>}
         <p className="muted">
           Disclose camera analytics near entrances and in your privacy notice.
           Explain person-presence detection, local video processing and
           operational event retention.
         </p>
-        {owner && subscription && (
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              const form = dataFrom(e);
-              const plan = String(form.get("plan"));
-              void mutate("/subscription", { plan }, "PATCH").then((ok) => {
-                if (ok) setSubscription({ ...subscription, plan });
-              });
-            }}
-          >
-            <Field label={"Subscription plan · " + subscription.status}>
-              <select name="plan" defaultValue={subscription.plan}>
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ·{" "}
-                    {p.price
-                      ? "₹" + p.price.toLocaleString("en-IN") + "/month"
-                      : "Custom"}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Button disabled={busy}>Save plan preference</Button>
-            <small>Checkout is disabled in this build.</small>
-          </form>
-        )}
-        <ErrorBox message={error} />
       </section>
+      {owner && <BillingPanel base={base}/>}
+      {owner && !s.restaurant.demo && <DeliveryPanel base={base}/>}
+
     </div>
   );
 }

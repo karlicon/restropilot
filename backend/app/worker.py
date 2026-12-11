@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select, update
 
 from .auth import lock_branch
+from .delivery import enqueue_report, drain
 from .db import Session, now
 from .insights import local_period, summarize
 from .models import Audit, AuthToken, Branch, Report, Restaurant, Waiting
@@ -57,17 +58,20 @@ def tick():
                         Report.starts_at == start,
                     )
                     if not db.scalar(query):
-                        db.add(
-                            Report(
-                                branch_id=branch_id,
-                                period=period,
-                                starts_at=start,
-                                values=summarize(db, branch, start, end, tz),
-                            )
+                        report = Report(
+                            branch_id=branch_id,
+                            period=period,
+                            starts_at=start,
+                            values=summarize(db, branch, start, end, tz),
                         )
+                        db.add(report)
+                        db.flush()
+                        enqueue_report(db, branch, report, end)
                 db.commit()
             except Exception:
                 logging.exception("Branch maintenance failed for branch %s", branch_id)
+
+    drain()
 
 
 if __name__ == "__main__":

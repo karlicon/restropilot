@@ -24,7 +24,8 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from . import schemas
+from . import schemas, integrations
+from .delivery import enqueue, normalize_phone
 from .auth import (
     Actor,
     COOKIE,
@@ -73,7 +74,9 @@ from .operations import (
     transition,
 )
 
-app = FastAPI(title="DinePilot AI")
+from .lifecycle import lifespan
+
+app = FastAPI(title="DinePilot AI", lifespan=lifespan)
 RATE = defaultdict(deque)
 RATE_LOCK = threading.Lock()
 
@@ -441,8 +444,16 @@ def snapshot(branch_id: int, user: Actor, db: Db):
             a.key == f"service:{table.id}" and a.status != "resolved" for a in alerts
         )
         response_tables.append(payload)
+    branch_info = public_record(branch, () if role in FRONT_DESK else ("queue_key",))
+    if role in FRONT_DESK:
+        branch_info["restaurant_queue_key"] = db.scalar(
+            select(Branch.queue_key)
+            .where(Branch.restaurant_id == branch.restaurant_id)
+            .order_by(Branch.id)
+            .limit(1)
+        )
     return {
-        "branch": public_record(branch, () if role in FRONT_DESK else ("queue_key",)),
+        "branch": branch_info,
         "role": role,
         "restaurant": public_record(db.get(Restaurant, branch.restaurant_id)),
         "tables": response_tables,
@@ -767,6 +778,15 @@ def update_alert(branch_id: int, alert_id: int, data: AlertUpdate, user: Actor, 
 
 def join_queue(db, branch, data, user_id=None):
     phone = None
+    if data.notification_channel and (not data.phone or not data.consent):
+        raise HTTPException(
+            422,
+            "Provide your phone number and consent to receive a table-ready notification.",
+        )
+    if data.notification_channel and not integrations.available(
+        data.notification_channel, "ready"
+    ):
+        raise HTTPException(422, "This notification channel is unavailable.")
     if data.phone and data.phone.strip():
         if not data.consent:
             raise HTTPException(422, "Consent is required to collect a phone number.")
@@ -775,12 +795,23 @@ def join_queue(db, branch, data, user_id=None):
             raise HTTPException(
                 503, "Phone collection is disabled. Join without a number."
             )
-        phone = Fernet(key).encrypt(data.phone.strip().encode()).decode()
+        phone = (
+            Fernet(key)
+            .encrypt(
+                (
+                    normalize_phone(data.phone)
+                    if data.notification_channel
+                    else data.phone.strip()
+                ).encode()
+            )
+            .decode()
+        )
     item = Waiting(
         branch_id=branch.id,
         name=data.name.strip(),
         party=data.party,
         phone_encrypted=phone,
+        notification_channel=data.notification_channel,
     )
     db.add(item)
     audit(db, branch.id, user_id, "Party joined the queue", f"{item.party} guests")
@@ -826,6 +857,8 @@ def queue_action(
                 assigned or None,
                 "demo" if db.get(Restaurant, branch.restaurant_id).demo else "queue",
             )
+    if data.status == "ready" and item.notification_channel and item.phone_encrypted:
+        enqueue(db, branch, item.notification_channel, waiting=item)
     item.status, item.updated_at = data.status, now()
     if item.status in {"seated", "cancelled"}:
         item.phone_encrypted = None
@@ -853,6 +886,12 @@ def guest_info(key: str, db: Db):
         "name": restaurant.name,
         "branch": branch.name,
         "demo": restaurant.demo,
+        "channels": [
+            c for c in ("sms", "whatsapp") if integrations.available(c, "ready")
+        ]
+        if not restaurant.demo
+        else [],
+        "delivery_mode": integrations.delivery_mode(),
         "phone_enabled": bool(os.getenv("PII_ENCRYPTION_KEY")) and not restaurant.demo,
     }
 
@@ -1063,3 +1102,59 @@ from .vision import router as vision_router
 
 app.include_router(insights_router)
 app.include_router(vision_router)
+
+from .billing import router as billing_router
+from .delivery import router as delivery_router
+
+app.include_router(billing_router)
+app.include_router(delivery_router)
+
+
+@app.get("/api/guest-restaurant/{key}")
+def guest_restaurant(key: str, db: Db):
+    location = public_branch(db, key)
+    restaurant = db.get(Restaurant, location.restaurant_id)
+    locations = db.scalars(
+        select(Branch).where(Branch.restaurant_id == restaurant.id).order_by(Branch.id)
+    )
+    return {
+        "name": restaurant.name,
+        "demo": restaurant.demo,
+        "branches": [{"name": item.name, "key": item.queue_key} for item in locations],
+    }
+
+
+@app.get("/api/admin")
+def admin_overview(user: Actor, db: Db):
+    if not user.platform_admin:
+        raise HTTPException(403, "Platform administrator access is required.")
+    tenants = db.execute(
+        select(
+            Restaurant.name,
+            Restaurant.demo,
+            Subscription.plan,
+            Subscription.status,
+            func.count(Branch.id),
+        )
+        .join(Subscription, Subscription.restaurant_id == Restaurant.id)
+        .outerjoin(Branch, Branch.restaurant_id == Restaurant.id)
+        .group_by(Restaurant.id, Subscription.id)
+        .order_by(Restaurant.id.desc())
+        .limit(100)
+    )
+    requests = db.scalars(
+        select(DemoRequest).order_by(DemoRequest.id.desc()).limit(100)
+    )
+    return {
+        "restaurants": [
+            {
+                "name": name,
+                "demo": demo,
+                "plan": plan,
+                "status": status,
+                "branches": count,
+            }
+            for name, demo, plan, status, count in tenants
+        ],
+        "requests": [public_record(item) for item in requests],
+    }

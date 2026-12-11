@@ -82,6 +82,7 @@ export interface Snapshot {
     id: number;
     name: string;
     queue_key?: string;
+    restaurant_queue_key?: string;
     timezone: string;
     service_minutes: number;
     queue_minutes: number;

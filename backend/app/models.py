@@ -97,6 +97,7 @@ class Waiting(Record, AtBranch, Created, Base):
     ticket: Mapped[str] = col(unique=True, default=lambda: uuid4().hex)
     name: Mapped[str]
     party: Mapped[int]
+    notification_channel: Mapped[str | None]
     phone_encrypted: Mapped[str | None]
     status: Mapped[str] = col(default="waiting")
     updated_at: Mapped[datetime | None]
@@ -191,3 +192,49 @@ class DemoRequest(Record, Created, Base):
     __tablename__ = "demo_requests"
     email: Mapped[str]
     restaurant: Mapped[str]
+
+
+class Checkout(Record, Created, Base):
+    __tablename__ = "checkouts"
+    reference: Mapped[str] = col(unique=True, default=lambda: uuid4().hex)
+    restaurant_id: Mapped[int] = col(ForeignKey("restaurants.id"), index=True)
+    plan: Mapped[str]
+    price_id: Mapped[str]
+    provider: Mapped[str]
+    state: Mapped[str] = col(default="creating")
+    url: Mapped[str | None]
+    remote_id: Mapped[str | None]
+    recurring_id: Mapped[str | None]
+
+
+class BillingEvent(Record, Created, Base):
+    __tablename__ = "billing_events"
+    __table_args__ = (UniqueConstraint("provider", "event_id"),)
+    provider: Mapped[str]
+    event_id: Mapped[str]
+    checkout_id: Mapped[int] = col(ForeignKey("checkouts.id"))
+
+
+class DeliveryPreferences(AtBranch, Base):
+    __tablename__ = "delivery_preferences"
+    branch_id: Mapped[int] = col(ForeignKey("branches.id"), primary_key=True)
+    owner_id: Mapped[int] = col(ForeignKey("users.id"))
+    email_reports: Mapped[bool] = col(default=False)
+    whatsapp_encrypted: Mapped[str | None]
+    daily: Mapped[bool] = col(default=True)
+    weekly: Mapped[bool] = col(default=True)
+    enabled_at: Mapped[datetime] = col(default=now)
+
+
+class Delivery(Record, Created, AtBranch, Base):
+    __tablename__ = "deliveries"
+    __table_args__ = (UniqueConstraint("branch_id", "event_key", "channel"),)
+    transport: Mapped[str]
+    event_key: Mapped[str]
+    channel: Mapped[str]
+    report_id: Mapped[int | None] = col(ForeignKey("reports.id"))
+    waiting_id: Mapped[int | None] = col(ForeignKey("waiting_lists.id"))
+    status: Mapped[str] = col(default="pending")
+    attempts: Mapped[int] = col(default=0)
+    next_attempt: Mapped[datetime] = col(default=now)
+    provider_id: Mapped[str | None]

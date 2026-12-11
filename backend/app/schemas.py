@@ -75,6 +75,7 @@ class QueueJoin(BaseModel):
     party: Party
     phone: str | None = Field(default=None, max_length=32)
     consent: bool = False
+    notification_channel: Literal["sms", "whatsapp"] | None = None
 
 
 class QueueAction(BaseModel):

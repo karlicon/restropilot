@@ -12,40 +12,24 @@ services:
       interval: 5s
       timeout: 4s
       retries: 12
-  migrate:
+  api:
     build:
       context: .
       dockerfile: backend/Dockerfile
     image: dinepilot-api:local
     env_file: .env
-    environment: &api_env
+    environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-dinepilot}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-dinepilot}
-    command: ["alembic", "upgrade", "head"]
+      DINEPILOT_SCHEDULER: embedded
+    command: ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]
     depends_on:
       db:
         condition: service_healthy
-  api:
-    pull_policy: never
-    image: dinepilot-api:local
-    env_file: .env
-    environment: *api_env
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
       interval: 5s
       timeout: 3s
-      retries: 12
-  worker:
-    pull_policy: never
-    image: dinepilot-api:local
-    env_file: .env
-    environment: *api_env
-    command: ["python", "-m", "app.worker"]
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
+      retries: 16
   web:
     build: ./frontend
     ports: ["3000:3000"]

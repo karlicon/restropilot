@@ -20,12 +20,11 @@ from .models import (
     Report,
     Reservation,
     Restaurant,
-    Subscription,
     Table,
     Task,
     Waiting,
 )
-from .operations import audit, elapsed, find, rows
+from .operations import elapsed, find, rows
 
 router = APIRouter(prefix="/api")
 
@@ -352,6 +351,27 @@ def prediction(branch_id: int, table_id: int, user: Actor, db: Db):
         for s in sample
         if elapsed(s.ended_at, s.started_at) >= age
     ]
+    bills = {order.occupancy_id: order.paid_at for order in rows(db, Order, branch_id)}
+    if current.id in bills:
+        paid_age = elapsed(now(), bills[current.id])
+        residuals = [
+            elapsed(s.ended_at, bills[s.id])
+            for s in history
+            if s.id in bills
+            and s.started_at <= bills[s.id] <= s.ended_at
+            and elapsed(s.ended_at, bills[s.id]) >= paid_age
+        ]
+        if len(residuals) >= 5:
+            low, _, high = quantiles(residuals, n=4, method="inclusive")
+            return {
+                "range": [
+                    max(0, round(low - paid_age)),
+                    max(1, round(high - paid_age)),
+                ],
+                "confidence": "moderate" if len(residuals) >= 10 else "low",
+                "samples": len(residuals),
+                "bill_recorded": True,
+            }
     if len(durations) < 5:
         return {"range": None, "confidence": "unavailable", "samples": len(durations)}
     low, _, high = quantiles(durations, n=4, method="inclusive")
@@ -375,10 +395,33 @@ def assistant(branch_id: int, data: Ask, user: Actor, db: Db):
     branch, _, _ = branch_access(db, user, branch_id, MANAGERS)
     result = summarize(db, branch, *local_period(branch.timezone, "week"))
     question = data.question.lower()
-    if any(word in question for word in ("wait", "yesterday")):
+    if "branch" in question or "location" in question:
+        comparisons = analytics(branch_id, user, db)["comparison"]
+        result["branch_comparison"] = [
+            {
+                "branch": r["branch"],
+                "service_alerts": r["service_alerts"],
+                "queue_cancellations": r["abandoned"],
+            }
+            for r in comparisons
+        ]
+        worst = max(comparisons, key=lambda r: (r["service_alerts"], r["abandoned"]))
+        fallback = (
+            (
+                f"{worst['branch']} recorded {worst['service_alerts']} service-attention alerts and {worst['abandoned']} queue cancellations over the past seven days. "
+                "The comparison ranks accessible branches by service alerts and uses cancellations to break ties."
+            )
+            if worst["service_alerts"] or worst["abandoned"]
+            else "No service-attention alerts or queue cancellations were recorded at the branches you can access during the past seven days."
+        )
+    elif any(word in question for word in ("wait", "yesterday")):
         yesterday = summarize(
             db, branch, *local_period(branch.timezone, "day", now() - timedelta(days=1))
         )
+        result["yesterday"] = {
+            "average_wait": yesterday["wait"],
+            "queue_cancellations": yesterday["abandoned"],
+        }
         fallback = (
             f"Yesterday's recorded seated-party wait averaged {yesterday['wait']} minutes. Queue records alone cannot establish what caused a change."
             if yesterday["wait"] is not None
@@ -466,32 +509,3 @@ PLANS = [
 @router.get("/plans")
 def plans():
     return PLANS
-
-
-class PlanChoice(BaseModel):
-    plan: str
-
-
-@router.get("/branches/{branch_id}/subscription")
-def subscription(branch_id: int, user: Actor, db: Db):
-    branch, _, _ = branch_access(db, user, branch_id, {"owner", "platform_admin"})
-    item = db.scalar(
-        select(Subscription).where(Subscription.restaurant_id == branch.restaurant_id)
-    )
-    return {"plan": item.plan, "status": item.status, "checkout_enabled": False}
-
-
-@router.patch("/branches/{branch_id}/subscription")
-def choose_plan(branch_id: int, data: PlanChoice, user: Actor, db: Db):
-    branch, _, _ = branch_access(
-        db, user, branch_id, {"owner", "platform_admin"}, lock=True
-    )
-    if data.plan not in {plan["id"] for plan in PLANS}:
-        raise HTTPException(422, "Choose a valid plan.")
-    item = db.scalar(
-        select(Subscription).where(Subscription.restaurant_id == branch.restaurant_id)
-    )
-    item.plan = data.plan
-    audit(db, branch_id, user.id, "Plan preference updated", data.plan)
-    db.commit()
-    return {"plan": item.plan, "status": item.status, "checkout_enabled": False}

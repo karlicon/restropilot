@@ -77,6 +77,15 @@ with sync_playwright() as playwright:
     expect(guest.get_by_text("Your ticket has been cancelled.")).to_be_visible()
     expect(page.get_by_text("Browser guest")).not_to_be_visible(timeout=15000)
 
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.get_by_label("Checkout plan").select_option("professional")
+    page.get_by_role("button", name="Start sandbox checkout").click()
+    page.get_by_role("button", name="Confirm test subscription").click()
+    expect(page.get_by_text("Current plan", exact=False)).to_contain_text(
+        "sandbox active"
+    )
+    page.get_by_role("button", name="Cancel test subscription").click()
+    expect(page.get_by_role("button", name="Start sandbox checkout")).to_be_visible()
     phone = browser.new_context(
         viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
     ).new_page()
@@ -124,6 +133,27 @@ with sync_playwright() as playwright:
     account.get_by_role("button", name="Save", exact=True).click()
     expect(account.get_by_role("button", name="A01 · Available")).to_be_visible()
     assert account.get_by_text("Demo mode", exact=True).count() == 0
+    account.get_by_role("button", name="Settings", exact=True).click()
+    expect(
+        account.get_by_role("heading", name="Management report delivery")
+    ).to_be_visible()
+    if account.get_by_text(
+        "Preview mode records scheduled deliveries locally."
+    ).is_visible():
+        account.get_by_label("Email reports to my account").check()
+        account.get_by_role("button", name="Save delivery preferences").click()
+        expect(
+            account.get_by_text("Report delivery preferences saved.")
+        ).to_be_visible()
+    account.get_by_role("button", name="Waiting list", exact=True).click()
+    account.get_by_role("button", name="QR link").click()
+    account.get_by_label("QR destination").select_option("restaurant")
+    restaurant_queue = browser.new_context().new_page()
+    restaurant_queue.goto(account.get_by_label("Guest waitlist URL").input_value())
+    restaurant_queue.get_by_role("link", name="Central").click()
+    expect(
+        restaurant_queue.get_by_role("button", name="Join waiting list")
+    ).to_be_visible()
     browser.close()
     print(
         "Desktop, tablet, mobile, WebSocket, guest QR, demo roles, demo request and onboarding checks passed."

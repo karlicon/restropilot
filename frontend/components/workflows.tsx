@@ -759,9 +759,10 @@ export function WorkflowDialog({
   };
   const [event, setEvent] = useState("arrive");
   const [copied, setCopied] = useState(false);
+  const [allBranches,setAllBranches]=useState(false);
   const link =
     s.branch.queue_key && typeof window !== "undefined"
-      ? window.location.origin + "/guest/" + s.branch.queue_key
+      ? window.location.origin + (allBranches ? "/waitlist/"+s.branch.restaurant_queue_key : "/guest/"+s.branch.queue_key)
       : "";
   const filter = s.tables.filter((t) => allowed[t.status]?.includes(event));
   async function submit(form: FormEvent<HTMLFormElement>) {
@@ -857,8 +858,9 @@ export function WorkflowDialog({
         <div className="stack">
           <p className="muted">
             Guests can scan this code to join the waiting list for{" "}
-            {s.branch.name}.
+            {allBranches?s.restaurant.name:s.branch.name}.
           </p>
+          <Field label="QR destination"><select value={allBranches?"restaurant":"branch"} onChange={e=>setAllBranches(e.target.value==="restaurant")}><option value="branch">This branch</option><option value="restaurant">Restaurant branch selection</option></select></Field>
           <div className="queue-qr">
             <QRCodeSVG value={link} size={170} title="Guest waitlist link" />
           </div>
